@@ -4,7 +4,7 @@ import Foundation
 import simd
 
 protocol PointCloudFrameConsumer: AnyObject {
-    func consume(pointCloud: [SIMD3<Float>], cameraTransform: simd_float4x4)
+    func consume(pointCloud: [PointCloudPoint], cameraTransform: simd_float4x4)
 }
 
 enum PointCloudExportError: LocalizedError {

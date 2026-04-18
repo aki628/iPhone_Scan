@@ -12,7 +12,7 @@ final class DepthToPointCloudConverter {
         var useSmoothedDepth: Bool = true
     }
 
-    func makeWorldSpacePointCloud(from frame: ARFrame, settings: Settings) -> [SIMD3<Float>]? {
+    func makeWorldSpacePointCloud(from frame: ARFrame, settings: Settings) -> [PointCloudPoint]? {
         let depthData: ARDepthData?
         if settings.useSmoothedDepth {
             depthData = frame.smoothedSceneDepth ?? frame.sceneDepth
@@ -29,9 +29,16 @@ final class DepthToPointCloudConverter {
             return nil
         }
 
+        let capturedImage = frame.capturedImage
+        guard CVPixelBufferGetPlaneCount(capturedImage) >= 2 else {
+            return nil
+        }
+
         CVPixelBufferLockBaseAddress(depthMap, .readOnly)
         CVPixelBufferLockBaseAddress(confidenceMap, .readOnly)
+        CVPixelBufferLockBaseAddress(capturedImage, .readOnly)
         defer {
+            CVPixelBufferUnlockBaseAddress(capturedImage, .readOnly)
             CVPixelBufferUnlockBaseAddress(confidenceMap, .readOnly)
             CVPixelBufferUnlockBaseAddress(depthMap, .readOnly)
         }
@@ -40,9 +47,19 @@ final class DepthToPointCloudConverter {
         let depthHeight = CVPixelBufferGetHeight(depthMap)
         let depthBytesPerRow = CVPixelBufferGetBytesPerRow(depthMap)
 
+        let colorWidth = CVPixelBufferGetWidthOfPlane(capturedImage, 0)
+        let colorHeight = CVPixelBufferGetHeightOfPlane(capturedImage, 0)
+        let colorYBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(capturedImage, 0)
+        let colorUVBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(capturedImage, 1)
+        guard colorWidth > 0, colorHeight > 0 else {
+            return nil
+        }
+
         guard
             let depthBaseAddress = CVPixelBufferGetBaseAddress(depthMap),
-            let confidenceBaseAddress = CVPixelBufferGetBaseAddress(confidenceMap)
+            let confidenceBaseAddress = CVPixelBufferGetBaseAddress(confidenceMap),
+            let colorYBaseAddress = CVPixelBufferGetBaseAddressOfPlane(capturedImage, 0),
+            let colorUVBaseAddress = CVPixelBufferGetBaseAddressOfPlane(capturedImage, 1)
         else {
             return nil
         }
@@ -65,7 +82,7 @@ final class DepthToPointCloudConverter {
         let cy = scaledIntrinsics.columns.2.y
 
         let cameraToWorld = frame.camera.transform
-        var worldPoints: [SIMD3<Float>] = []
+        var worldPoints: [PointCloudPoint] = []
         worldPoints.reserveCapacity((depthWidth / samplingStep) * (depthHeight / samplingStep))
 
         for y in Swift.stride(from: 0, to: depthHeight, by: samplingStep) {
@@ -91,10 +108,63 @@ final class DepthToPointCloudConverter {
                 // Depth map is image-space (y-down, z-forward). ARKit camera is y-up, z-backward.
                 let pointCamera = SIMD3<Float>(xCamera, -yCamera, -depth)
                 let pointWorld4 = cameraToWorld * SIMD4<Float>(pointCamera.x, pointCamera.y, pointCamera.z, 1.0)
-                worldPoints.append(SIMD3<Float>(pointWorld4.x, pointWorld4.y, pointWorld4.z))
+                let worldPosition = SIMD3<Float>(pointWorld4.x, pointWorld4.y, pointWorld4.z)
+                let color = sampleColor(
+                    atDepthPixelX: x,
+                    depthPixelY: y,
+                    depthWidth: depthWidth,
+                    depthHeight: depthHeight,
+                    colorWidth: colorWidth,
+                    colorHeight: colorHeight,
+                    colorYBaseAddress: colorYBaseAddress,
+                    colorUVBaseAddress: colorUVBaseAddress,
+                    colorYBytesPerRow: colorYBytesPerRow,
+                    colorUVBytesPerRow: colorUVBytesPerRow
+                )
+                worldPoints.append(PointCloudPoint(position: worldPosition, color: color))
             }
         }
 
         return worldPoints
+    }
+
+    private func sampleColor(
+        atDepthPixelX depthX: Int,
+        depthPixelY depthY: Int,
+        depthWidth: Int,
+        depthHeight: Int,
+        colorWidth: Int,
+        colorHeight: Int,
+        colorYBaseAddress: UnsafeMutableRawPointer,
+        colorUVBaseAddress: UnsafeMutableRawPointer,
+        colorYBytesPerRow: Int,
+        colorUVBytesPerRow: Int
+    ) -> SIMD3<Float> {
+        let u = (Float(depthX) + 0.5) / Float(max(depthWidth, 1))
+        let v = (Float(depthY) + 0.5) / Float(max(depthHeight, 1))
+
+        let colorX = min(max(Int(u * Float(colorWidth)), 0), colorWidth - 1)
+        let colorY = min(max(Int(v * Float(colorHeight)), 0), colorHeight - 1)
+
+        let yRow = colorYBaseAddress.advanced(by: colorY * colorYBytesPerRow).assumingMemoryBound(to: UInt8.self)
+        let uvRow = colorUVBaseAddress
+            .advanced(by: (colorY / 2) * colorUVBytesPerRow)
+            .assumingMemoryBound(to: UInt8.self)
+
+        let yValue = Float(yRow[colorX])
+        let uvIndex = (colorX / 2) * 2
+        let cb = Float(uvRow[uvIndex])
+        let cr = Float(uvRow[uvIndex + 1])
+
+        // BT.601 full-range YCbCr -> RGB conversion
+        let r = yValue + 1.402 * (cr - 128.0)
+        let g = yValue - 0.344136 * (cb - 128.0) - 0.714136 * (cr - 128.0)
+        let b = yValue + 1.772 * (cb - 128.0)
+
+        let clampedR = min(max(r, 0.0), 255.0) / 255.0
+        let clampedG = min(max(g, 0.0), 255.0) / 255.0
+        let clampedB = min(max(b, 0.0), 255.0) / 255.0
+
+        return SIMD3<Float>(clampedR, clampedG, clampedB)
     }
 }

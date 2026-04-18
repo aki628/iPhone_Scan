@@ -50,6 +50,10 @@ final class PointCloudRenderer: NSObject, MTKViewDelegate, PointCloudFrameConsum
     private var cameraTransform: simd_float4x4 = matrix_identity_float4x4
 
     override init() {
+        guard MemoryLayout<PointCloudPoint>.stride == 32 else {
+            fatalError("Unexpected PointCloudPoint layout")
+        }
+
         guard
             let device = MTLCreateSystemDefaultDevice(),
             let commandQueue = device.makeCommandQueue(),
@@ -97,7 +101,7 @@ final class PointCloudRenderer: NSObject, MTKViewDelegate, PointCloudFrameConsum
         view.depthStencilPixelFormat = .depth32Float
     }
 
-    func consume(pointCloud: [SIMD3<Float>], cameraTransform: simd_float4x4) {
+    func consume(pointCloud: [PointCloudPoint], cameraTransform: simd_float4x4) {
         syncQueue.async { [weak self] in
             guard let self else { return }
             self.cameraTransform = cameraTransform
@@ -160,7 +164,7 @@ final class PointCloudRenderer: NSObject, MTKViewDelegate, PointCloudFrameConsum
         commandBuffer.commit()
     }
 
-    private func updatePointBuffer(with points: [SIMD3<Float>]) {
+    private func updatePointBuffer(with points: [PointCloudPoint]) {
         pointCount = points.count
 
         guard !points.isEmpty else {
@@ -168,7 +172,7 @@ final class PointCloudRenderer: NSObject, MTKViewDelegate, PointCloudFrameConsum
             return
         }
 
-        let requiredLength = points.count * MemoryLayout<SIMD3<Float>>.stride
+        let requiredLength = points.count * MemoryLayout<PointCloudPoint>.stride
         if pointBuffer == nil || pointBuffer!.length < requiredLength {
             pointBuffer = device.makeBuffer(length: requiredLength, options: .storageModeShared)
         }

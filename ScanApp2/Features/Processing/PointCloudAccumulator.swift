@@ -10,7 +10,7 @@ private struct VoxelKey: Hashable {
 final class PointCloudAccumulator {
     private let lock = NSLock()
     private(set) var voxelSize: Float
-    private var voxelMap: [VoxelKey: SIMD3<Float>] = [:]
+    private var voxelMap: [VoxelKey: PointCloudPoint] = [:]
     private(set) var rawIntegratedPointCount: Int = 0
 
     init(voxelSize: Float) {
@@ -34,7 +34,7 @@ final class PointCloudAccumulator {
         integrate(points: existingPoints)
     }
 
-    func integrate(points: [SIMD3<Float>]) {
+    func integrate(points: [PointCloudPoint]) {
         guard !points.isEmpty else { return }
 
         lock.lock()
@@ -42,14 +42,14 @@ final class PointCloudAccumulator {
 
         rawIntegratedPointCount += points.count
         for point in points {
-            let key = voxelKey(for: point, voxelSize: voxelSize)
+            let key = voxelKey(for: point.position, voxelSize: voxelSize)
             if voxelMap[key] == nil {
                 voxelMap[key] = point
             }
         }
     }
 
-    func points(limit: Int? = nil) -> [SIMD3<Float>] {
+    func points(limit: Int? = nil) -> [PointCloudPoint] {
         lock.lock()
         let snapshot = Array(voxelMap.values)
         lock.unlock()
