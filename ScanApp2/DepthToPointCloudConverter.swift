@@ -25,7 +25,9 @@ final class DepthToPointCloudConverter {
         }
 
         let depthMap = depthData.depthMap
-        let confidenceMap = depthData.confidenceMap
+        guard let confidenceMap = depthData.confidenceMap else {
+            return nil
+        }
 
         CVPixelBufferLockBaseAddress(depthMap, .readOnly)
         CVPixelBufferLockBaseAddress(confidenceMap, .readOnly)
@@ -46,7 +48,7 @@ final class DepthToPointCloudConverter {
         }
 
         let confidenceBytesPerRow = CVPixelBufferGetBytesPerRow(confidenceMap)
-        let stride = max(1, settings.samplingStride)
+        let samplingStep = max(1, settings.samplingStride)
 
         var scaledIntrinsics = frame.camera.intrinsics
         let imageResolution = frame.camera.imageResolution
@@ -64,14 +66,14 @@ final class DepthToPointCloudConverter {
 
         let cameraToWorld = frame.camera.transform
         var worldPoints: [SIMD3<Float>] = []
-        worldPoints.reserveCapacity((depthWidth / stride) * (depthHeight / stride))
+        worldPoints.reserveCapacity((depthWidth / samplingStep) * (depthHeight / samplingStep))
 
-        for y in stride(from: 0, to: depthHeight, by: stride) {
+        for y in Swift.stride(from: 0, to: depthHeight, by: samplingStep) {
             let depthRow = depthBaseAddress.advanced(by: y * depthBytesPerRow).assumingMemoryBound(to: Float32.self)
             let confidenceRow = confidenceBaseAddress.advanced(by: y * confidenceBytesPerRow).assumingMemoryBound(to: UInt8.self)
 
-            for x in stride(from: 0, to: depthWidth, by: stride) {
-                let depth = depthRow[x]
+            for x in Swift.stride(from: 0, to: depthWidth, by: samplingStep) {
+                let depth = Float(depthRow[x])
                 if !depth.isFinite || depth < settings.minDepth || depth > settings.maxDepth {
                     continue
                 }
@@ -81,8 +83,10 @@ final class DepthToPointCloudConverter {
                     continue
                 }
 
-                let xCamera = (Float(x) - cx) * depth / fx
-                let yCamera = (Float(y) - cy) * depth / fy
+                let pixelX = Float(x)
+                let pixelY = Float(y)
+                let xCamera = (pixelX - cx) * depth / fx
+                let yCamera = (pixelY - cy) * depth / fy
 
                 // Depth map is image-space (y-down, z-forward). ARKit camera is y-up, z-backward.
                 let pointCamera = SIMD3<Float>(xCamera, -yCamera, -depth)
